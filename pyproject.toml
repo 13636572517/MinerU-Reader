@@ -143,6 +143,7 @@ zip-safe = false
 [tool.pytest.ini_options]
 addopts = "-s --cov=mineru --cov-report html"
 pythonpath = ["."]
+asyncio_mode = "auto"
 
 [tool.coverage.run]
 command_line = "-m pytest tests/unittest/test_e2e.py"
