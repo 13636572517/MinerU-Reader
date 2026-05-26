@@ -1,5 +1,6 @@
 import re
 import time
+import uuid
 from deep_translator import GoogleTranslator
 from loguru import logger
 
@@ -17,7 +18,6 @@ def _split_markdown_blocks(text: str) -> list[dict]:
     """
     blocks = []
     lines = text.split("\n")
-    in_code_fence = False
     i = 0
 
     while i < len(lines):
@@ -31,29 +31,31 @@ def _split_markdown_blocks(text: str) -> list[dict]:
 
         # Code fence toggle
         if line.strip().startswith("```"):
-            in_code_fence = not in_code_fence
             fence_lines = [line]
             i += 1
-            while i < len(lines) and not (in_code_fence and lines[i].strip().startswith("```")):
+            # Collect until closing fence or end of document
+            while i < len(lines) and not lines[i].strip().startswith("```"):
                 fence_lines.append(lines[i])
                 i += 1
             if i < len(lines):
-                fence_lines.append(lines[i])
+                fence_lines.append(lines[i])  # closing fence line
                 i += 1
-            in_code_fence = False
             blocks.append({"text": "\n".join(fence_lines), "skip": True})
             continue
 
         # Display math fence $$
-        if line.strip() == "$$":
+        if line.strip().startswith("$$"):
+            math_content = line.strip()[2:].strip()
             math_lines = [line]
             i += 1
-            while i < len(lines) and lines[i].strip() != "$$":
-                math_lines.append(lines[i])
-                i += 1
-            if i < len(lines):
-                math_lines.append(lines[i])
-                i += 1
+            # If $$ was on its own line, collect until next $$
+            if not math_content:
+                while i < len(lines) and not lines[i].strip().startswith("$$"):
+                    math_lines.append(lines[i])
+                    i += 1
+                if i < len(lines):
+                    math_lines.append(lines[i])
+                    i += 1
             blocks.append({"text": "\n".join(math_lines), "skip": True})
             continue
 
@@ -90,18 +92,16 @@ def _translate_text_block(translator: GoogleTranslator, text: str) -> str:
 
     # Replace inline math and code with placeholders before translating
     placeholders: dict[str, str] = {}
-    ph_counter = [0]
 
     def _stash(m: re.Match) -> str:
-        key = f"XPHX{ph_counter[0]}X"
+        key = f"\x00PH{uuid.uuid4().hex}\x00"
         placeholders[key] = m.group(0)
-        ph_counter[0] += 1
         return key
 
     protected = _INLINE_MATH_RE.sub(_stash, content)
     protected = _INLINE_CODE_RE.sub(_stash, protected)
 
-    if len(protected) > 4500:
+    if len(protected) > 4500 and not placeholders:
         translated = _translate_chunked(translator, protected)
     else:
         try:
@@ -165,7 +165,7 @@ def translate_markdown(
         else:
             translated = _translate_text_block(translator, block["text"])
             output.append(translated)
-            if delay > 0:
+            if delay > 0 and block["text"].strip():
                 time.sleep(delay)
 
     return "\n".join(output)
