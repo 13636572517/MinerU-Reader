@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import axios from 'axios'
 
 const POLL_INTERVAL_MS = 2000
@@ -57,6 +57,12 @@ export default function Upload({ onComplete }) {
   const [error, setError] = useState(null)
   const inputRef = useRef(null)
   const pollRef = useRef(null)
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) clearInterval(pollRef.current)
+    }
+  }, [])
 
   const startUpload = useCallback(async (file) => {
     setError(null)
