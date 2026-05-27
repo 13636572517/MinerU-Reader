@@ -37,6 +37,26 @@ def _split_markdown_pages(text: str, chars_per_page: int = 2500) -> list[str]:
     return [p for p in pages if p.strip()]
 
 
+def _save_checkpoint(md_dir: str, total_pages: int, zh_pages: list[str]) -> None:
+    """Write translated pages so far to disk for resume capability."""
+    path = Path(md_dir) / "translation_checkpoint.json"
+    path.write_text(
+        json.dumps({"total_pages": total_pages, "zh_pages": zh_pages}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def _load_checkpoint(md_dir: str) -> dict | None:
+    """Return checkpoint data if it exists, else None."""
+    path = Path(md_dir) / "translation_checkpoint.json"
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
 def _restore_completed_jobs(work_dir: str) -> None:
     """On startup, reload any completed jobs saved to disk."""
     for result_file in Path(work_dir).rglob("result.json"):
@@ -129,6 +149,34 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
     async def library():
         from magazine_reader.library import scan_library
         return scan_library(work_dir)
+
+    @app.post("/api/magazine/resume/{task_id}")
+    async def resume(task_id: str, background_tasks: BackgroundTasks):
+        """Resume a failed or stuck translation from its last checkpoint."""
+        import datetime
+        meta_path = Path(work_dir) / task_id / "meta.json"
+        if not meta_path.exists():
+            raise HTTPException(404, "Task not found")
+        meta = json.loads(meta_path.read_text())
+        filename = meta["filename"]
+        file_stem = Path(filename).stem
+        md_files = list((Path(work_dir) / task_id).rglob(f"{file_stem}.md"))
+        if not md_files:
+            raise HTTPException(400, "Original markdown not found; re-upload the file")
+        existing = job_store.get(task_id)
+        if not existing:
+            job = job_store.create(filename, task_id=task_id)
+            job._created_at = meta.get("created_at", datetime.datetime.now().isoformat())
+        job_store.update(task_id, status=JobStatus.TRANSLATING, progress=55,
+                         output_dir=str(md_files[0].parent),
+                         message="正在恢复翻译...")
+        _write_meta(work_dir, job_store.get(task_id))
+        en_markdown = md_files[0].read_text(encoding="utf-8")
+        background_tasks.add_task(
+            _resume_translation, task_id, filename, en_markdown,
+            str(md_files[0].parent), work_dir
+        )
+        return {"task_id": task_id, "status": "resuming"}
 
     return app
 
@@ -250,18 +298,27 @@ async def _run_parse_and_translate(
 
         pages = _split_markdown_pages(en_markdown)
         total_pages = len(pages)
-        zh_pages: list[str] = []
 
-        for page_num, page_text in enumerate(pages, 1):
+        # Resume from checkpoint if available
+        checkpoint = _load_checkpoint(md_dir)
+        zh_pages: list[str] = []
+        start_page = 0
+        if checkpoint and len(checkpoint["zh_pages"]) < checkpoint["total_pages"]:
+            zh_pages = checkpoint["zh_pages"]
+            start_page = len(zh_pages)
+            logger.info(f"Resuming translation from page {start_page}/{total_pages}")
+
+        for page_num, page_text in enumerate(pages[start_page:], start_page + 1):
             zh_page = await loop.run_in_executor(
                 None, lambda pt=page_text: translate_markdown(pt)
             )
             zh_pages.append(zh_page)
-            pct = 55 + int(page_num / total_pages * 44)   # 55 → 99 %
+            _save_checkpoint(md_dir, total_pages, zh_pages)
+            pct = 55 + int(len(zh_pages) / total_pages * 44)   # 55 → 99 %
             job_store.update(
                 task_id, progress=pct,
-                message=f"Google Translate 翻译中：第 {page_num}/{total_pages} 页",
-                checkpoint_pages=page_num,
+                message=f"Google Translate 翻译中：第 {len(zh_pages)}/{total_pages} 页",
+                checkpoint_pages=len(zh_pages),
             )
             _write_meta(work_dir, job_store.get(task_id))
 
@@ -295,6 +352,48 @@ async def _run_parse_and_translate(
 
     except Exception as exc:
         logger.exception(f"Job {task_id} failed: {exc}")
+        job_store.update(task_id, status=JobStatus.ERROR, error=str(exc))
+        _write_meta(work_dir, job_store.get(task_id))
+
+
+async def _resume_translation(
+    task_id: str, filename: str, en_markdown: str, md_dir: str, work_dir: str
+) -> None:
+    """Resume translation from checkpoint, then finalize."""
+    from magazine_reader.translate import translate_markdown
+    loop = asyncio.get_event_loop()
+    try:
+        pages = _split_markdown_pages(en_markdown)
+        total_pages = len(pages)
+        checkpoint = _load_checkpoint(md_dir)
+        zh_pages: list[str] = checkpoint["zh_pages"] if checkpoint else []
+        start_page = len(zh_pages)
+
+        for page_num, page_text in enumerate(pages[start_page:], start_page + 1):
+            zh_page = await loop.run_in_executor(
+                None, lambda pt=page_text: translate_markdown(pt)
+            )
+            zh_pages.append(zh_page)
+            _save_checkpoint(md_dir, total_pages, zh_pages)
+            pct = 55 + int(len(zh_pages) / total_pages * 44)
+            job_store.update(task_id, progress=pct, checkpoint_pages=len(zh_pages),
+                             message=f"Google Translate 翻译中：第 {len(zh_pages)}/{total_pages} 页")
+            _write_meta(work_dir, job_store.get(task_id))
+
+        zh_markdown = '\n\n'.join(zh_pages)
+        en_fixed = _rewrite_image_paths(en_markdown, task_id)
+        zh_fixed = _rewrite_image_paths(zh_markdown, task_id)
+        result_path = Path(md_dir) / "result.json"
+        result_path.write_text(
+            json.dumps({"task_id": task_id, "filename": filename, "output_dir": md_dir,
+                        "en_markdown": en_fixed, "zh_markdown": zh_fixed}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        job_store.update(task_id, status=JobStatus.DONE, progress=100, message="完成！",
+                         en_markdown=en_fixed, zh_markdown=zh_fixed)
+        _write_meta(work_dir, job_store.get(task_id))
+    except Exception as exc:
+        logger.exception(f"Resume job {task_id} failed: {exc}")
         job_store.update(task_id, status=JobStatus.ERROR, error=str(exc))
         _write_meta(work_dir, job_store.get(task_id))
 
