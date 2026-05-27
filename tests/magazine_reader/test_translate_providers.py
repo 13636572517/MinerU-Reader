@@ -12,7 +12,7 @@ def test_google_provider_name():
 
 def test_google_provider_calls_deep_translator():
     p = GoogleProvider()
-    with patch("magazine_reader.translate_providers.GoogleTranslator") as MockGT:
+    with patch("deep_translator.GoogleTranslator") as MockGT:
         instance = MockGT.return_value
         instance.translate.return_value = "你好"
         result = p.translate("hello")

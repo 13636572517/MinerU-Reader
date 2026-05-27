@@ -91,11 +91,16 @@ def _restore_completed_jobs(work_dir: str) -> None:
 
 
 def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
-    from magazine_reader.translate_providers import build_provider_chain
+    from magazine_reader.translate_providers import build_provider_chain, GoogleProvider, BaiduProvider, BailianProvider
     from magazine_reader.usage_tracker import UsageTracker
-    provider_chain = build_provider_chain()
-    logger.info(f"Translation provider chain: {provider_chain.name}")
+    from magazine_reader.config_store import ConfigStore
+
+    config_store = ConfigStore(str(Path(work_dir) / "provider_config.json"))
     usage_tracker = UsageTracker(str(Path(work_dir) / "usage.json"))
+
+    # Mutable holder so endpoints can hot-rebuild the chain after key changes
+    _chain: list = [build_provider_chain(config_store)]
+    logger.info(f"Translation provider chain: {_chain[0].name}")
 
     app = FastAPI(title="Magazine Reader API")
 
@@ -120,7 +125,8 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         _write_meta(work_dir, job)
         file_bytes = await file.read()
         background_tasks.add_task(
-            _run_parse_and_translate, job.task_id, file.filename, file_bytes, work_dir, provider_chain, usage_tracker
+            _run_parse_and_translate, job.task_id, file.filename, file_bytes,
+            work_dir, _chain[0], usage_tracker
         )
         return {"task_id": job.task_id, "status": "pending"}
 
@@ -171,19 +177,58 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
     async def get_usage():
         return usage_tracker.get_stats()
 
-    @app.post("/api/config/provider")
-    async def set_provider(body: dict):
-        """Hot-update Bailian API key (stored in env for this process only)."""
-        import os
-        if "bailian_api_key" in body:
-            os.environ["MAGAZINE_BAILIAN_API_KEY"] = body["bailian_api_key"]
-        if "bailian_model" in body:
-            os.environ["MAGAZINE_BAILIAN_MODEL"] = body.get("bailian_model", "qwen-turbo")
-        return {"status": "ok", "chain": provider_chain.name}
+    @app.get("/api/config/keys")
+    async def get_keys():
+        cfg = config_store.all()
+        return {
+            "baidu_appid": cfg.get("baidu_appid", ""),
+            "baidu_secret_set": bool(cfg.get("baidu_secret")),
+            "bailian_api_key_set": bool(cfg.get("bailian_api_key")),
+            "bailian_model": cfg.get("bailian_model", "qwen-turbo"),
+            "chain": _chain[0].name,
+        }
+
+    @app.post("/api/config/keys")
+    async def save_keys(body: dict):
+        update: dict = {}
+        for key in ("baidu_appid", "baidu_secret", "bailian_api_key", "bailian_model"):
+            if key in body and body[key] not in ("", None):
+                update[key] = body[key]
+        if update:
+            config_store.update(**update)
+            _chain[0] = build_provider_chain(config_store)
+            logger.info(f"Provider chain rebuilt: {_chain[0].name}")
+        return {"status": "ok", "chain": _chain[0].name}
+
+    @app.post("/api/config/test")
+    async def test_provider(body: dict):
+        provider_name = body.get("provider", "")
+        test_text = "Hello, world."
+        loop = asyncio.get_event_loop()
+        try:
+            if provider_name == "google":
+                p = GoogleProvider()
+            elif provider_name == "baidu":
+                appid = config_store.get("baidu_appid")
+                secret = config_store.get("baidu_secret")
+                p = BaiduProvider(appid=appid, secret=secret)
+            elif provider_name == "bailian":
+                api_key = config_store.get("bailian_api_key")
+                model = config_store.get("bailian_model", "qwen-turbo")
+                p = BailianProvider(api_key=api_key, model=model)
+            else:
+                raise HTTPException(400, f"Unknown provider: {provider_name}")
+            result_text = await loop.run_in_executor(
+                None, lambda: p.translate(test_text)
+            )
+            return {"status": "ok", "result": result_text}
+        except HTTPException:
+            raise
+        except Exception as e:
+            return {"status": "error", "error": str(e)}
 
     @app.post("/api/magazine/resume/{task_id}")
     async def resume(task_id: str, background_tasks: BackgroundTasks):
-        """Resume a failed or stuck translation from its last checkpoint."""
         import datetime
         meta_path = Path(work_dir) / task_id / "meta.json"
         if not meta_path.exists():
@@ -205,7 +250,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         en_markdown = md_files[0].read_text(encoding="utf-8")
         background_tasks.add_task(
             _resume_translation, task_id, filename, en_markdown,
-            str(md_files[0].parent), work_dir, provider_chain, usage_tracker
+            str(md_files[0].parent), work_dir, _chain[0], usage_tracker
         )
         return {"task_id": task_id, "status": "resuming"}
 
