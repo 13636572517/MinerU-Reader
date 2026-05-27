@@ -2,11 +2,13 @@ import { useState } from 'react'
 import Library from './components/Library.jsx'
 import Upload from './components/Upload.jsx'
 import Reader from './components/Reader.jsx'
+import UsagePanel from './components/UsagePanel.jsx'
 import axios from 'axios'
 
 export default function App() {
   const [view, setView] = useState('library')   // 'library' | 'reading'
   const [showUpload, setShowUpload] = useState(false)
+  const [showUsage, setShowUsage] = useState(false)
   const [result, setResult] = useState(null)
 
   const handleOpen = async (book) => {
@@ -40,14 +42,23 @@ export default function App() {
         <div style={{ cursor: 'pointer' }} onClick={() => setView('library')}>
           <h1 style={{ margin: 0, fontSize: '18px', fontWeight: 700 }}>📚 杂志翻译阅读器</h1>
         </div>
-        {view === 'reading' && (
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px' }}>
+          {view === 'reading' && (
+            <button
+              onClick={() => setView('library')}
+              style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: 'white', padding: '7px 14px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}
+            >
+              ← 书架
+            </button>
+          )}
           <button
-            onClick={() => setView('library')}
-            style={{ marginLeft: 'auto', background: 'rgba(255,255,255,0.15)', border: 'none', color: 'white', padding: '7px 14px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}
+            onClick={() => setShowUsage(true)}
+            style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: 'white', padding: '7px 12px', borderRadius: '6px', cursor: 'pointer', fontSize: '13px' }}
+            title="用量与配置"
           >
-            ← 书架
+            ⚙ 设置
           </button>
-        )}
+        </div>
       </header>
 
       <main style={{ flex: 1, padding: '24px' }}>
@@ -62,6 +73,8 @@ export default function App() {
           <Reader result={result} />
         )}
       </main>
+
+      {showUsage && <UsagePanel onClose={() => setShowUsage(false)} />}
 
       {/* Upload modal overlay */}
       {showUpload && (

@@ -59,12 +59,22 @@ def _load_checkpoint(md_dir: str) -> dict | None:
 
 def _restore_completed_jobs(work_dir: str) -> None:
     """On startup, reload any completed jobs saved to disk."""
+    import datetime
     for result_file in Path(work_dir).rglob("result.json"):
         try:
             data = json.loads(result_file.read_text(encoding="utf-8"))
             task_id = data["task_id"]
             if not job_store.get(task_id):
                 job = job_store.create(data["filename"], task_id=task_id)
+                # Use file mtime as created_at if no meta.json exists yet
+                meta_path = Path(work_dir) / task_id / "meta.json"
+                if meta_path.exists():
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    job._created_at = meta.get("created_at",
+                                               datetime.datetime.now().isoformat(timespec="seconds"))
+                else:
+                    mtime = result_file.stat().st_mtime
+                    job._created_at = datetime.datetime.fromtimestamp(mtime).isoformat(timespec="seconds")
                 job_store.update(
                     task_id,
                     status=JobStatus.DONE,
@@ -74,6 +84,7 @@ def _restore_completed_jobs(work_dir: str) -> None:
                     en_markdown=data["en_markdown"],
                     zh_markdown=data["zh_markdown"],
                 )
+                _write_meta(work_dir, job_store.get(task_id))
                 logger.info(f"Restored completed job {task_id} ({data['filename']})")
         except Exception as e:
             logger.warning(f"Failed to restore job from {result_file}: {e}")
@@ -81,8 +92,10 @@ def _restore_completed_jobs(work_dir: str) -> None:
 
 def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
     from magazine_reader.translate_providers import build_provider_chain
+    from magazine_reader.usage_tracker import UsageTracker
     provider_chain = build_provider_chain()
     logger.info(f"Translation provider chain: {provider_chain.name}")
+    usage_tracker = UsageTracker(str(Path(work_dir) / "usage.json"))
 
     app = FastAPI(title="Magazine Reader API")
 
@@ -107,7 +120,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         _write_meta(work_dir, job)
         file_bytes = await file.read()
         background_tasks.add_task(
-            _run_parse_and_translate, job.task_id, file.filename, file_bytes, work_dir, provider_chain
+            _run_parse_and_translate, job.task_id, file.filename, file_bytes, work_dir, provider_chain, usage_tracker
         )
         return {"task_id": job.task_id, "status": "pending"}
 
@@ -154,6 +167,20 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         from magazine_reader.library import scan_library
         return scan_library(work_dir)
 
+    @app.get("/api/usage")
+    async def get_usage():
+        return usage_tracker.get_stats()
+
+    @app.post("/api/config/provider")
+    async def set_provider(body: dict):
+        """Hot-update Bailian API key (stored in env for this process only)."""
+        import os
+        if "bailian_api_key" in body:
+            os.environ["MAGAZINE_BAILIAN_API_KEY"] = body["bailian_api_key"]
+        if "bailian_model" in body:
+            os.environ["MAGAZINE_BAILIAN_MODEL"] = body.get("bailian_model", "qwen-turbo")
+        return {"status": "ok", "chain": provider_chain.name}
+
     @app.post("/api/magazine/resume/{task_id}")
     async def resume(task_id: str, background_tasks: BackgroundTasks):
         """Resume a failed or stuck translation from its last checkpoint."""
@@ -178,7 +205,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         en_markdown = md_files[0].read_text(encoding="utf-8")
         background_tasks.add_task(
             _resume_translation, task_id, filename, en_markdown,
-            str(md_files[0].parent), work_dir, provider_chain
+            str(md_files[0].parent), work_dir, provider_chain, usage_tracker
         )
         return {"task_id": task_id, "status": "resuming"}
 
@@ -208,7 +235,7 @@ def _write_meta(work_dir: str, job) -> None:
 
 
 async def _run_parse_and_translate(
-    task_id: str, filename: str, file_bytes: bytes, work_dir: str, provider=None
+    task_id: str, filename: str, file_bytes: bytes, work_dir: str, provider=None, usage_tracker=None
 ) -> None:
     """Background task: parse with MinerU then translate to Chinese."""
     from mineru.cli.common import do_parse
@@ -318,6 +345,10 @@ async def _run_parse_and_translate(
             )
             zh_pages.append(zh_page)
             _save_checkpoint(md_dir, total_pages, zh_pages)
+            if usage_tracker:
+                provider_key = (provider.providers[0].name.split()[0].lower()
+                                if hasattr(provider, "providers") else "google")
+                usage_tracker.record(provider_key, chars=len(page_text))
             pct = 55 + int(len(zh_pages) / total_pages * 44)   # 55 → 99 %
             job_store.update(
                 task_id, progress=pct,
@@ -361,7 +392,7 @@ async def _run_parse_and_translate(
 
 
 async def _resume_translation(
-    task_id: str, filename: str, en_markdown: str, md_dir: str, work_dir: str, provider=None
+    task_id: str, filename: str, en_markdown: str, md_dir: str, work_dir: str, provider=None, usage_tracker=None
 ) -> None:
     """Resume translation from checkpoint, then finalize."""
     from magazine_reader.translate import translate_markdown
@@ -379,6 +410,10 @@ async def _resume_translation(
             )
             zh_pages.append(zh_page)
             _save_checkpoint(md_dir, total_pages, zh_pages)
+            if usage_tracker:
+                provider_key = (provider.providers[0].name.split()[0].lower()
+                                if hasattr(provider, "providers") else "google")
+                usage_tracker.record(provider_key, chars=len(page_text))
             pct = 55 + int(len(zh_pages) / total_pages * 44)
             job_store.update(task_id, progress=pct, checkpoint_pages=len(zh_pages),
                              message=f"Google Translate 翻译中：第 {len(zh_pages)}/{total_pages} 页")
