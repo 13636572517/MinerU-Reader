@@ -23,14 +23,16 @@ class Job:
     zh_markdown: Optional[str] = None
     output_dir: Optional[str] = None
     error: Optional[str] = None
+    checkpoint_pages: int = 0
 
 
 class JobStore:
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
 
-    def create(self, filename: str) -> Job:
-        task_id = str(uuid.uuid4())
+    def create(self, filename: str, task_id: str = None) -> Job:
+        if task_id is None:
+            task_id = str(uuid.uuid4())
         job = Job(task_id=task_id, filename=filename)
         self._jobs[task_id] = job
         return job
