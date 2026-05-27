@@ -1,8 +1,33 @@
 import re
 import time
 import uuid
+import signal
 from deep_translator import GoogleTranslator
 from loguru import logger
+
+_TRANSLATE_TIMEOUT = 15  # seconds per request
+
+
+def _translate_with_timeout(translator, text):
+    """Call translator.translate with a hard timeout via threading."""
+    import threading
+    result = [None]
+    error = [None]
+
+    def _run():
+        try:
+            result[0] = translator.translate(text)
+        except Exception as e:
+            error[0] = e
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    t.join(timeout=_TRANSLATE_TIMEOUT)
+    if t.is_alive():
+        raise TimeoutError(f"Google Translate timed out after {_TRANSLATE_TIMEOUT}s")
+    if error[0]:
+        raise error[0]
+    return result[0]
 
 _HEADING_RE = re.compile(r'^(#{1,6}\s+)')
 _LIST_RE = re.compile(r'^([-*+]\s+|\d+\.\s+|>\s+)')
@@ -72,7 +97,7 @@ def _split_markdown_blocks(text: str) -> list[dict]:
     return blocks
 
 
-def _translate_text_block(translator: GoogleTranslator, text: str) -> str:
+def _translate_text_block(translate_fn, text: str) -> str:
     """Translate a single non-empty line, preserving markdown prefix."""
     if not text.strip():
         return text
@@ -102,12 +127,12 @@ def _translate_text_block(translator: GoogleTranslator, text: str) -> str:
     protected = _INLINE_CODE_RE.sub(_stash, protected)
 
     if len(protected) > 4500 and not placeholders:
-        translated = _translate_chunked(translator, protected)
+        translated = _translate_chunked(translate_fn, protected)
     else:
         try:
-            translated = translator.translate(protected) or protected
+            translated = translate_fn(protected) or protected
         except Exception as e:
-            logger.warning(f"Translation error, keeping original: {e}")
+            logger.warning(f"Translation error (keeping original): {e}")
             translated = protected
 
     for key, value in placeholders.items():
@@ -116,7 +141,7 @@ def _translate_text_block(translator: GoogleTranslator, text: str) -> str:
     return prefix + translated
 
 
-def _translate_chunked(translator: GoogleTranslator, text: str) -> str:
+def _translate_chunked(translate_fn, text: str) -> str:
     """Translate text longer than 4500 chars by splitting on sentence boundaries."""
     parts = re.split(r'(?<=[.!?])\s+', text)
     chunks: list[str] = []
@@ -137,7 +162,7 @@ def _translate_chunked(translator: GoogleTranslator, text: str) -> str:
     result_parts = []
     for chunk in chunks:
         try:
-            result_parts.append(translator.translate(chunk) or chunk)
+            result_parts.append(translate_fn(chunk) or chunk)
             time.sleep(0.3)
         except Exception as e:
             logger.warning(f"Chunk translation failed: {e}")
@@ -150,21 +175,44 @@ def translate_markdown(
     source: str = "en",
     target: str = "zh-CN",
     delay: float = 0.1,
+    on_progress=None,
+    provider=None,
 ) -> str:
     """Translate a full markdown document from source to target language.
 
     Preserves code fences, display math, image lines, and inline math/code.
+    on_progress(pct, done, total) is called whenever completion crosses a new 1% boundary.
+    provider: optional ProviderChain or provider with .translate(text, source, target); None = GoogleTranslator default.
     """
-    translator = GoogleTranslator(source=source, target=target)
+    if provider is None:
+        _gt = GoogleTranslator(source=source, target=target)
+        def _do_translate(t):
+            return _translate_with_timeout(_gt, t)
+    else:
+        def _do_translate(t):
+            return provider.translate(t, source=source, target=target)
+
     blocks = _split_markdown_blocks(text)
     output: list[str] = []
+
+    translatable = [b for b in blocks if not b["skip"] and b["text"].strip()]
+    total = len(translatable)
+    done = 0
+    last_pct = -1
 
     for block in blocks:
         if block["skip"]:
             output.append(block["text"])
         else:
-            translated = _translate_text_block(translator, block["text"])
+            translated = _translate_text_block(_do_translate, block["text"])
             output.append(translated)
+            if block["text"].strip():
+                done += 1
+                if on_progress and total > 0:
+                    pct = int(done / total * 100)
+                    if pct > last_pct:
+                        on_progress(pct, done, total)
+                        last_pct = pct
             if delay > 0 and block["text"].strip():
                 time.sleep(delay)
 

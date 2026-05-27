@@ -80,6 +80,10 @@ def _restore_completed_jobs(work_dir: str) -> None:
 
 
 def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
+    from magazine_reader.translate_providers import build_provider_chain
+    provider_chain = build_provider_chain()
+    logger.info(f"Translation provider chain: {provider_chain.name}")
+
     app = FastAPI(title="Magazine Reader API")
 
     app.add_middleware(
@@ -103,7 +107,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         _write_meta(work_dir, job)
         file_bytes = await file.read()
         background_tasks.add_task(
-            _run_parse_and_translate, job.task_id, file.filename, file_bytes, work_dir
+            _run_parse_and_translate, job.task_id, file.filename, file_bytes, work_dir, provider_chain
         )
         return {"task_id": job.task_id, "status": "pending"}
 
@@ -174,7 +178,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
         en_markdown = md_files[0].read_text(encoding="utf-8")
         background_tasks.add_task(
             _resume_translation, task_id, filename, en_markdown,
-            str(md_files[0].parent), work_dir
+            str(md_files[0].parent), work_dir, provider_chain
         )
         return {"task_id": task_id, "status": "resuming"}
 
@@ -204,7 +208,7 @@ def _write_meta(work_dir: str, job) -> None:
 
 
 async def _run_parse_and_translate(
-    task_id: str, filename: str, file_bytes: bytes, work_dir: str
+    task_id: str, filename: str, file_bytes: bytes, work_dir: str, provider=None
 ) -> None:
     """Background task: parse with MinerU then translate to Chinese."""
     from mineru.cli.common import do_parse
@@ -310,7 +314,7 @@ async def _run_parse_and_translate(
 
         for page_num, page_text in enumerate(pages[start_page:], start_page + 1):
             zh_page = await loop.run_in_executor(
-                None, lambda pt=page_text: translate_markdown(pt)
+                None, lambda pt=page_text: translate_markdown(pt, provider=provider)
             )
             zh_pages.append(zh_page)
             _save_checkpoint(md_dir, total_pages, zh_pages)
@@ -357,7 +361,7 @@ async def _run_parse_and_translate(
 
 
 async def _resume_translation(
-    task_id: str, filename: str, en_markdown: str, md_dir: str, work_dir: str
+    task_id: str, filename: str, en_markdown: str, md_dir: str, work_dir: str, provider=None
 ) -> None:
     """Resume translation from checkpoint, then finalize."""
     from magazine_reader.translate import translate_markdown
@@ -371,7 +375,7 @@ async def _resume_translation(
 
         for page_num, page_text in enumerate(pages[start_page:], start_page + 1):
             zh_page = await loop.run_in_executor(
-                None, lambda pt=page_text: translate_markdown(pt)
+                None, lambda pt=page_text: translate_markdown(pt, provider=provider)
             )
             zh_pages.append(zh_page)
             _save_checkpoint(md_dir, total_pages, zh_pages)

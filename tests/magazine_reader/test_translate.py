@@ -35,28 +35,25 @@ class TestSplitMarkdownBlocks:
 
 class TestTranslateTextBlock:
     def test_translates_plain_text(self):
-        mock_translator = MagicMock()
-        mock_translator.translate.return_value = "你好世界"
-        result = _translate_text_block(mock_translator, "Hello world")
+        translate_fn = MagicMock(return_value="你好世界")
+        result = _translate_text_block(translate_fn, "Hello world")
         assert result == "你好世界"
-        mock_translator.translate.assert_called_once_with("Hello world")
+        translate_fn.assert_called_once_with("Hello world")
 
     def test_preserves_heading_prefix(self):
-        mock_translator = MagicMock()
-        mock_translator.translate.return_value = "简介"
-        result = _translate_text_block(mock_translator, "# Introduction")
+        translate_fn = MagicMock(return_value="简介")
+        result = _translate_text_block(translate_fn, "# Introduction")
         assert result == "# 简介"
 
     def test_preserves_list_marker(self):
-        mock_translator = MagicMock()
-        mock_translator.translate.return_value = "第一项"
-        result = _translate_text_block(mock_translator, "- First item")
+        translate_fn = MagicMock(return_value="第一项")
+        result = _translate_text_block(translate_fn, "- First item")
         assert result == "- 第一项"
 
     def test_empty_string_returns_empty(self):
-        mock_translator = MagicMock()
-        result = _translate_text_block(mock_translator, "")
-        mock_translator.translate.assert_not_called()
+        translate_fn = MagicMock()
+        result = _translate_text_block(translate_fn, "")
+        translate_fn.assert_not_called()
         assert result == ""
 
 
