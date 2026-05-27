@@ -67,9 +67,9 @@ const markdownComponents = {
   },
 }
 
-export default function MarkdownPane({ label, content }) {
+export default function MarkdownPane({ label, content, scrollRef, onScroll }) {
   return (
-    <div style={styles.pane}>
+    <div ref={scrollRef} onScroll={onScroll} style={styles.pane}>
       <div style={styles.paneHeader}>{label}</div>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {content}
