@@ -11,42 +11,66 @@ class GoogleProvider:
 
     def translate(self, text: str, source: str = "en", target: str = "zh-CN") -> str:
         from deep_translator import GoogleTranslator
-        return GoogleTranslator(source=source, target=target).translate(text) or text
+        result = GoogleTranslator(source=source, target=target).translate(text)
+        if not result:
+            raise RuntimeError("Google Translate returned empty result")
+        return result
 
 
 class BaiduProvider:
-    def __init__(self, appid: str, secret: str):
-        if not appid or not secret:
-            raise ValueError("appid and secret are required for BaiduProvider")
-        self.appid = appid
-        self.secret = secret
-        self.name = "百度翻译"
+    """百度智能云机器翻译（aip.baidubce.com），通用版。"""
+
+    def __init__(self, api_key: str, secret_key: str):
+        if not api_key or not secret_key:
+            raise ValueError("api_key and secret_key are required for BaiduProvider")
+        self.api_key = api_key
+        self.secret_key = secret_key
+        self.name = "百度智能云机器翻译"
+        self._access_token: str = ""
+        self._token_expires_at: float = 0.0
+
+    def _get_access_token(self) -> str:
+        import time
+        if self._access_token and time.time() < self._token_expires_at:
+            return self._access_token
+        url = (
+            "https://aip.baidubce.com/oauth/2.0/token"
+            f"?grant_type=client_credentials"
+            f"&client_id={urllib.parse.quote(self.api_key)}"
+            f"&client_secret={urllib.parse.quote(self.secret_key)}"
+        )
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if "error" in data:
+            raise RuntimeError(f"百度获取 access_token 失败: {data.get('error_description', data['error'])}")
+        self._access_token = data["access_token"]
+        # Cache token until ~1 minute before expiry (default 30 days)
+        self._token_expires_at = time.time() + data.get("expires_in", 2592000) - 60
+        return self._access_token
 
     def translate(self, text: str, source: str = "en", target: str = "zh-CN") -> str:
-        salt = str(random.randint(10000, 99999))
-        sign = hashlib.md5(
-            (self.appid + text + salt + self.secret).encode("utf-8")
-        ).hexdigest()
-        # Baidu uses "zh" not "zh-CN"
+        token = self._get_access_token()
+        # Baidu Cloud MT uses "zh" not "zh-CN"
         tgt = "zh" if target in ("zh-CN", "zh-Hans") else target
         src = "en" if source == "en" else source
 
-        params = urllib.parse.urlencode({
-            "appid": self.appid,
-            "q": text,
-            "from": src,
-            "to": tgt,
-            "salt": salt,
-            "sign": sign,
-        })
-        url = "https://fanyi-api.baidu.com/api/trans/vip/translate?" + params
-        with urllib.request.urlopen(url, timeout=15) as resp:
+        url = (
+            "https://aip.baidubce.com/rpc/2.0/mt/texttrans/v1"
+            f"?access_token={urllib.parse.quote(token)}"
+        )
+        body = json.dumps({"q": text, "from": src, "to": tgt}).encode("utf-8")
+        req = urllib.request.Request(
+            url, data=body,
+            headers={"Content-Type": "application/json;charset=utf-8"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8"))
 
         if "error_code" in data:
             raise RuntimeError(f"百度翻译 API 错误 {data['error_code']}: {data.get('error_msg')}")
 
-        return "\n".join(item["dst"] for item in data["trans_result"])
+        return "\n".join(item["dst"] for item in data["result"]["trans_result"])
 
 
 class BailianProvider:
@@ -61,7 +85,13 @@ class BailianProvider:
 
     def translate(self, text: str, source: str = "en", target: str = "zh-CN") -> str:
         from openai import OpenAI
-        client = OpenAI(api_key=self.api_key, base_url=self.base_url)
+        import httpx
+        # trust_env=False: skip system SOCKS/HTTP proxy — DashScope is reachable directly
+        client = OpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            http_client=httpx.Client(trust_env=False),
+        )
         prompt = (
             f"请将以下英文翻译成中文，保持 markdown 格式，只返回翻译结果，不要解释：\n\n{text}"
         )
@@ -104,14 +134,14 @@ def build_provider_chain(config_store=None) -> ProviderChain:
 
     # Baidu (second priority)
     if config_store:
-        appid = config_store.get("baidu_appid")
+        api_key = config_store.get("baidu_api_key")
         secret = config_store.get("baidu_secret")
     else:
-        appid = os.environ.get("MAGAZINE_BAIDU_APPID", "").strip()
+        api_key = os.environ.get("MAGAZINE_BAIDU_API_KEY", "").strip()
         secret = os.environ.get("MAGAZINE_BAIDU_SECRET", "").strip()
-    if appid and secret:
-        providers.append(BaiduProvider(appid=appid, secret=secret))
-        logger.info("百度翻译 enabled as second provider")
+    if api_key and secret:
+        providers.append(BaiduProvider(api_key=api_key, secret_key=secret))
+        logger.info("百度智能云机器翻译 enabled as second provider")
 
     # Bailian (third priority)
     if config_store:

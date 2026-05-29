@@ -3,7 +3,7 @@ import threading
 from pathlib import Path
 
 _DEFAULTS: dict = {
-    "baidu_appid": "",
+    "baidu_api_key": "",
     "baidu_secret": "",
     "bailian_api_key": "",
     "bailian_model": "qwen-turbo",

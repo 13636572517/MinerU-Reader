@@ -56,7 +56,7 @@ function TestButton({ onClick, testing }) {
 export default function UsagePanel({ onClose }) {
   const [stats, setStats]           = useState({})
   const [chainName, setChainName]   = useState('')
-  const [baiduAppid, setBaiduAppid] = useState('')
+  const [baiduApiKey, setBaiduApiKey] = useState('')
   const [baiduSecret, setBaiduSecret] = useState('')
   const [baiduSecretSet, setBaiduSecretSet] = useState(false)
   const [bailianKey, setBailianKey] = useState('')
@@ -71,7 +71,7 @@ export default function UsagePanel({ onClose }) {
     axios.get('/api/usage').then(r => setStats(r.data)).catch(() => {})
     axios.get('/api/config/keys').then(r => {
       const d = r.data
-      setBaiduAppid(d.baidu_appid || '')
+      setBaiduApiKey(d.baidu_api_key || '')
       setBaiduSecretSet(!!d.baidu_secret_set)
       setBailianKeySet(!!d.bailian_api_key_set)
       setBailianModel(d.bailian_model || 'qwen-turbo')
@@ -81,7 +81,7 @@ export default function UsagePanel({ onClose }) {
 
   const handleSave = async () => {
     setSaving(true); setSaveMsg('')
-    const body = { baidu_appid: baiduAppid, bailian_model: bailianModel }
+    const body = { baidu_api_key: baiduApiKey, bailian_model: bailianModel }
     if (baiduSecret)  body.baidu_secret    = baiduSecret
     if (bailianKey)   body.bailian_api_key = bailianKey
     try {
@@ -114,7 +114,7 @@ export default function UsagePanel({ onClose }) {
 
   const USAGE_KEYS = [
     { key: 'google',  label: 'Google Translate' },
-    { key: 'baidu',   label: '百度翻译' },
+    { key: 'baidu',   label: '百度智能云' },
     { key: 'bailian', label: '百炼 DashScope' },
   ]
 
@@ -179,27 +179,27 @@ export default function UsagePanel({ onClose }) {
         </ProviderCard>
 
         {/* Baidu */}
-        <ProviderCard title="百度翻译开放平台" badge="第二优先">
+        <ProviderCard title="百度智能云机器翻译" badge="第二优先">
           <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
             <div style={{ flex: 1 }}>
               <label style={{ fontSize: 11, color: '#6b7280', display: 'block', marginBottom: 3 }}>
-                AppID
+                API Key
               </label>
-              <input value={baiduAppid} onChange={e => setBaiduAppid(e.target.value)}
-                placeholder="百度翻译 AppID" style={inputStyle(false)} />
+              <input value={baiduApiKey} onChange={e => setBaiduApiKey(e.target.value)}
+                placeholder="百度智能云 API Key" style={inputStyle(false)} />
             </div>
             <div style={{ flex: 1 }}>
               <label style={{ fontSize: 11, color: '#6b7280', display: 'block', marginBottom: 3 }}>
-                密钥 {baiduSecretSet && !baiduSecret && <span style={{ color: '#16a34a' }}>（已设置）</span>}
+                Secret Key {baiduSecretSet && !baiduSecret && <span style={{ color: '#16a34a' }}>（已设置）</span>}
               </label>
               <input type="password" value={baiduSecret} onChange={e => setBaiduSecret(e.target.value)}
-                placeholder={baiduSecretSet ? '留空保持原密钥' : '百度翻译 Secret Key'}
+                placeholder={baiduSecretSet ? '留空保持原密钥' : '百度智能云 Secret Key'}
                 style={inputStyle(false)} />
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <p style={{ margin: 0, fontSize: 11, color: '#9ca3af' }}>
-              每月 200 万免费字符 · 超出 ¥49/百万字
+              文本翻译通用版 · 每月 200 万免费字符
             </p>
             <TestButton onClick={() => handleTest('baidu')} testing={testStatus.baidu === 'testing'} />
           </div>

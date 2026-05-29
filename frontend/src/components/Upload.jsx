@@ -1,14 +1,20 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import axios from 'axios'
 
-const POLL_INTERVAL_MS = 2000
+const POLL_INTERVAL_MS = 1000
 
-const STATUS_MESSAGES = {
-  pending: '等待处理...',
-  parsing: '正在解析文档结构...',
-  translating: '正在翻译内容...',
-  done: '处理完成！',
-  error: '处理失败',
+const STEPS = [
+  { key: 'parsing',    label: '解析',  detail: 'MinerU pipeline (YOLO + PaddleOCR)' },
+  { key: 'translating', label: '翻译', detail: 'Google Translate API' },
+  { key: 'done',       label: '完成',  detail: '' },
+]
+
+function stepIndex(status) {
+  if (status === 'pending')     return -1
+  if (status === 'parsing')     return 0
+  if (status === 'translating') return 1
+  if (status === 'done')        return 2
+  return -1
 }
 
 const styles = {
@@ -116,16 +122,55 @@ export default function Upload({ onComplete }) {
 
   if (status) {
     const pct = status.progress || 0
+    const currentStep = stepIndex(status.status)
     return (
       <div style={styles.container}>
-        <div style={{ background: 'white', borderRadius: '12px', padding: '32px', textAlign: 'center' }}>
-          <p style={{ fontSize: '18px', fontWeight: 600, marginBottom: '24px' }}>
-            {STATUS_MESSAGES[status.status] || status.status}
-          </p>
-          <div style={styles.bar}>
-            <div style={styles.fill(pct)} />
+        <div style={{ background: 'white', borderRadius: '12px', padding: '28px 32px' }}>
+
+          {/* Step indicator */}
+          <div style={{ display: 'flex', alignItems: 'center', marginBottom: '24px' }}>
+            {STEPS.map((s, i) => {
+              const done = i < currentStep
+              const active = i === currentStep
+              const color = done ? '#16a34a' : active ? '#4f46e5' : '#d1d5db'
+              return (
+                <div key={s.key} style={{ display: 'flex', alignItems: 'center', flex: i < STEPS.length - 1 ? 1 : 0 }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: '64px' }}>
+                    <div style={{
+                      width: 28, height: 28, borderRadius: '50%',
+                      background: color, color: 'white',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: '13px', fontWeight: 700,
+                    }}>
+                      {done ? '✓' : i + 1}
+                    </div>
+                    <span style={{ fontSize: '12px', color: active ? '#4f46e5' : '#888', marginTop: 4, fontWeight: active ? 600 : 400 }}>
+                      {s.label}
+                    </span>
+                    {active && s.detail && (
+                      <span style={{ fontSize: '10px', color: '#a5b4fc', marginTop: 2, whiteSpace: 'nowrap' }}>{s.detail}</span>
+                    )}
+                  </div>
+                  {i < STEPS.length - 1 && (
+                    <div style={{ flex: 1, height: 2, background: done ? '#16a34a' : '#e5e7eb', margin: '0 4px', marginBottom: 20 }} />
+                  )}
+                </div>
+              )
+            })}
           </div>
-          <p style={styles.msg}>{status.message || `${pct}%`}</p>
+
+          {/* Progress bar + percentage */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '10px' }}>
+            <div style={{ ...styles.bar, flex: 1 }}>
+              <div style={styles.fill(pct)} />
+            </div>
+            <span style={{ fontSize: '15px', fontWeight: 700, color: '#4f46e5', minWidth: '40px', textAlign: 'right' }}>{pct}%</span>
+          </div>
+
+          {/* Detailed message */}
+          <p style={{ ...styles.msg, textAlign: 'left', fontSize: '13px', minHeight: '20px' }}>
+            {status.message || '处理中...'}
+          </p>
         </div>
       </div>
     )

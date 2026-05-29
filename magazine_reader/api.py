@@ -181,7 +181,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
     async def get_keys():
         cfg = config_store.all()
         return {
-            "baidu_appid": cfg.get("baidu_appid", ""),
+            "baidu_api_key": cfg.get("baidu_api_key", ""),
             "baidu_secret_set": bool(cfg.get("baidu_secret")),
             "bailian_api_key_set": bool(cfg.get("bailian_api_key")),
             "bailian_model": cfg.get("bailian_model", "qwen-turbo"),
@@ -191,7 +191,7 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
     @app.post("/api/config/keys")
     async def save_keys(body: dict):
         update: dict = {}
-        for key in ("baidu_appid", "baidu_secret", "bailian_api_key", "bailian_model"):
+        for key in ("baidu_api_key", "baidu_secret", "bailian_api_key", "bailian_model"):
             if key in body and body[key] not in ("", None):
                 update[key] = body[key]
         if update:
@@ -209,9 +209,9 @@ def create_app(work_dir: str = "/tmp/magazine_reader") -> FastAPI:
             if provider_name == "google":
                 p = GoogleProvider()
             elif provider_name == "baidu":
-                appid = config_store.get("baidu_appid")
+                api_key = config_store.get("baidu_api_key")
                 secret = config_store.get("baidu_secret")
-                p = BaiduProvider(appid=appid, secret=secret)
+                p = BaiduProvider(api_key=api_key, secret_key=secret)
             elif provider_name == "bailian":
                 api_key = config_store.get("bailian_api_key")
                 model = config_store.get("bailian_model", "qwen-turbo")
@@ -402,10 +402,12 @@ async def _run_parse_and_translate(
             )
             _write_meta(work_dir, job_store.get(task_id))
 
-        zh_markdown = '\n\n'.join(zh_pages)
+        _PAGE_SEP = '\n\n%%PAGE_BREAK%%\n\n'
+        en_paged = _PAGE_SEP.join(pages)
+        zh_paged = _PAGE_SEP.join(zh_pages)
 
-        en_fixed = _rewrite_image_paths(en_markdown, task_id)
-        zh_fixed = _rewrite_image_paths(zh_markdown, task_id)
+        en_fixed = _rewrite_image_paths(en_paged, task_id)
+        zh_fixed = _rewrite_image_paths(zh_paged, task_id)
 
         # Persist results to disk so they survive server restarts
         result_path = Path(md_dir) / "result.json"
@@ -464,9 +466,11 @@ async def _resume_translation(
                              message=f"Google Translate 翻译中：第 {len(zh_pages)}/{total_pages} 页")
             _write_meta(work_dir, job_store.get(task_id))
 
-        zh_markdown = '\n\n'.join(zh_pages)
-        en_fixed = _rewrite_image_paths(en_markdown, task_id)
-        zh_fixed = _rewrite_image_paths(zh_markdown, task_id)
+        _PAGE_SEP = '\n\n%%PAGE_BREAK%%\n\n'
+        en_paged = _PAGE_SEP.join(pages)
+        zh_paged = _PAGE_SEP.join(zh_pages)
+        en_fixed = _rewrite_image_paths(en_paged, task_id)
+        zh_fixed = _rewrite_image_paths(zh_paged, task_id)
         result_path = Path(md_dir) / "result.json"
         result_path.write_text(
             json.dumps({"task_id": task_id, "filename": filename, "output_dir": md_dir,

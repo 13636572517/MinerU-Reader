@@ -1,6 +1,8 @@
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
+const PAGE_SEP = '%%PAGE_BREAK%%'
+
 const styles = {
   pane: {
     flex: 1,
@@ -25,6 +27,14 @@ const styles = {
     color: '#6b7280',
     textTransform: 'uppercase',
     letterSpacing: '0.05em',
+    zIndex: 1,
+  },
+  pageDivider: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: 8,
+    margin: '20px 0',
+    opacity: 0.4,
   },
 }
 
@@ -68,12 +78,32 @@ const markdownComponents = {
 }
 
 export default function MarkdownPane({ label, content, scrollRef, onScroll }) {
+  const pages = content.split(PAGE_SEP)
+  const isPaged = pages.length > 1
+
   return (
     <div ref={scrollRef} onScroll={onScroll} style={styles.pane}>
       <div style={styles.paneHeader}>{label}</div>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-        {content}
-      </ReactMarkdown>
+      {isPaged ? (
+        pages.map((page, i) => (
+          <div key={i} data-page-idx={i}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+              {page.trim()}
+            </ReactMarkdown>
+            {i < pages.length - 1 && (
+              <div style={styles.pageDivider}>
+                <div style={{ flex: 1, height: 1, background: '#d1d5db' }} />
+                <span style={{ fontSize: 11, color: '#9ca3af', whiteSpace: 'nowrap' }}>— {i + 1} —</span>
+                <div style={{ flex: 1, height: 1, background: '#d1d5db' }} />
+              </div>
+            )}
+          </div>
+        ))
+      ) : (
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+          {content}
+        </ReactMarkdown>
+      )}
     </div>
   )
 }
